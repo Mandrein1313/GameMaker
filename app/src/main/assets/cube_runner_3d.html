@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Cube Runner 3D</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #070d1f;
+      color: #fff;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #game-container {
+      position: relative;
+      width: 100%;
+      max-width: 480px;
+      aspect-ratio: 4 / 3;
+      border: 2px solid #1e3a8a;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #hud {
+      position: absolute;
+      top: 12px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 18px;
+      font-weight: bold;
+      text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+      pointer-events: none;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(7, 13, 31, 0.85);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+    }
+    #overlay.hidden { display: none; }
+    button {
+      padding: 12px 28px;
+      font-size: 18px;
+      font-weight: bold;
+      color: #fff;
+      background: #2563eb;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:active { background: #1d4ed8; }
+    #controls {
+      display: flex;
+      gap: 24px;
+      margin-top: 20px;
+    }
+    .ctrl-btn {
+      width: 80px;
+      height: 60px;
+      font-size: 24px;
+      background: #1e293b;
+      border: 2px solid #334155;
+      border-radius: 12px;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="game-container">
+    <canvas id="game" width="480" height="360"></canvas>
+    <div id="hud">
+      <span>คะแนน: <span id="score">0</span></span>
+      <span>สูงสุด: <span id="best">0</span></span>
+    </div>
+    <div id="overlay">
+      <h2 id="status-text">CUBE RUNNER 3D</h2>
+      <p id="final-score"></p>
+      <button id="start-btn">เริ่มเกม</button>
+    </div>
+  </div>
+
+  <!-- ปุ่มควบคุมสำหรับมือถือ / Android -->
+  <div id="controls">
+    <button class="ctrl-btn" id="btn-left">◀</button>
+    <button class="ctrl-btn" id="btn-right">▶</button>
+  </div>
+
+<script>
+const canvas = document.getElementById('game');
+const gl = canvas.getContext('webgl');
+if (!gl) throw new Error('อุปกรณ์นี้ไม่รองรับ WebGL');
+
+// 1. Shaders (รองรับการย้ายตำแหน่ง x, y, z, ขนาด และสีของวัตถุแต่ละชิ้น)
+const vs = `
+  attribute vec3 p;
+  uniform mat4 proj;
+  uniform vec3 pos;
+  uniform vec3 scale;
+  uniform float rot;
+  void main() {
+    float c = cos(rot);
+    float s = sin(rot);
+    vec3 scaled = p * scale;
+    // หมุนรอบแกน Y และ X เล็กน้อยให้ดูมีมิติ
+    vec3 rotated = vec3(
+      scaled.x * c - scaled.z * s,
+      scaled.y,
+      scaled.x * s + scaled.z * c
+    );
+    gl_Position = proj * vec4(rotated + pos, 1.0);
+  }
+`;
+
+const fs = `
+  precision mediump float;
+  uniform vec3 color;
+  void main() {
+    gl_FragColor = vec4(color, 1.0);
+  }
+`;
+
+function createShader(type, source) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, source);
+  gl.compileShader(s);
+  return s;
+}
+
+const program = gl.createProgram();
+gl.attachShader(program, createShader(gl.VERTEX_SHADER, vs));
+gl.attachShader(program, createShader(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(program);
+gl.useProgram(program);
+
+// 2. ข้อมูลกล่อง 3 มิติ (เหมือนโค้ดตั้งต้นของคุณ)
+const vertices = new Float32Array([
+  -1,-1,-1,  1,-1,-1,  1, 1,-1, -1, 1,-1,
+  -1,-1, 1,  1,-1, 1,  1, 1, 1, -1, 1, 1
+]);
+const indices = new Uint16Array([
+  0,1,2, 0,2,3, 4,6,5, 4,7,6,
+  0,4,5, 0,5,1, 2,6,7, 2,7,3,
+  0,3,7, 0,7,4, 1,5,6, 1,6,2
+]);
+
+const vb = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+
+const ib = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+
+const loc = gl.getAttribLocation(program, 'p');
+gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+
+const projLoc = gl.getUniformLocation(program, 'proj');
+const posLoc = gl.getUniformLocation(program, 'pos');
+const scaleLoc = gl.getUniformLocation(program, 'scale');
+const rotLoc = gl.getUniformLocation(program, 'rot');
+const colorLoc = gl.getUniformLocation(program, 'color');
+
+// สร้าง Perspective Matrix (ทำให้วัตถุที่อยู่ไกลดูเล็กลง)
+function getPerspective(fov, aspect, near, far) {
+  const f = 1.0 / Math.tan(fov / 2);
+  const nf = 1 / (near - far);
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, (2 * far * near) * nf, 0
+  ]);
+}
+
+// 3. ตัวแปรสถานะของเกม (Game State)
+let isPlaying = false;
+let score = 0;
+let bestScore = 0;
+let playerX = 0;
+let moveLeft = false;
+let moveRight = false;
+let obstacles = [];
+let spawnTimer = 0;
+let lastTime = 0;
+
+// UI Elements
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const overlay = document.getElementById('overlay');
+const statusText = document.getElementById('status-text');
+const finalScoreEl = document.getElementById('final-score');
+const startBtn = document.getElementById('start-btn');
+
+// 4. ระบบควบคุม (คีย์บอร์ด + ปุ่มสัมผัสหน้าจอ)
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowLeft' || e.key === 'a') moveLeft = true;
+  if (e.key === 'ArrowRight' || e.key === 'd') moveRight = true;
+});
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'ArrowLeft' || e.key === 'a') moveLeft = false;
+  if (e.key === 'ArrowRight' || e.key === 'd') moveRight = false;
+});
+
+const bindTouch = (id, dir) => {
+  const btn = document.getElementById(id);
+  btn.addEventListener('pointerdown', () => { if (dir === 'L') moveLeft = true; else moveRight = true; });
+  btn.addEventListener('pointerup', () => { if (dir === 'L') moveLeft = false; else moveRight = false; });
+  btn.addEventListener('pointerleave', () => { if (dir === 'L') moveLeft = false; else moveRight = false; });
+};
+bindTouch('btn-left', 'L');
+bindTouch('btn-right', 'R');
+
+// เริ่มเกม / รีเซ็ตเกม
+function startGame() {
+  isPlaying = true;
+  score = 0;
+  playerX = 0;
+  obstacles = [];
+  spawnTimer = 0;
+  scoreEl.textContent = '0';
+  overlay.classList.add('hidden');
+  lastTime = performance.now();
+  requestAnimationFrame(gameLoop);
+}
+startBtn.addEventListener('click', startGame);
+
+// ฟังก์ชันวาดกล่อง 1 ชิ้น
+function drawCube(x, y, z, sx, sy, sz, rot, r, g, b) {
+  gl.uniform3f(posLoc, x, y, z);
+  gl.uniform3f(scaleLoc, sx, sy, sz);
+  gl.uniform1f(rotLoc, rot);
+  gl.uniform3f(colorLoc, r, g, b);
+  gl.drawElements(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0);
+}
+
+// 5. Game Loop หลัก
+function gameLoop(now) {
+  if (!isPlaying) return;
+
+  const dt = Math.min((now - lastTime) / 1000, 0.1);
+  lastTime = now;
+
+  // อัปเดตตำแหน่งผู้เล่น
+  const speed = 7.0;
+  if (moveLeft) playerX -= speed * dt;
+  if (moveRight) playerX += speed * dt;
+  playerX = Math.max(-3.2, Math.min(3.2, playerX)); // จำกัดขอบเขตซ้าย-ขวา
+
+  // สร้างสิ่งกีดขวางใหม่
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    const laneX = (Math.random() * 6.0) - 3.0;
+    obstacles.push({ x: laneX, z: -25, rot: 0 });
+    spawnTimer = Math.max(0.35, 0.9 - score * 0.01); // ยิ่งคะแนนเยอะ ยิ่งมาเร็ว
+  }
+
+  // อัปเดตสิ่งกีดขวางและเช็กการชน (Collision Detection)
+  const obstacleSpeed = 12 + score * 0.15;
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    const obs = obstacles[i];
+    obs.z += obstacleSpeed * dt;
+    obs.rot += 2.5 * dt;
+
+    // เช็กการชนแบบ AABB ง่ายๆ (ผู้เล่นอยู่ที่ z = -4, y = -1.2)
+    if (Math.abs(obs.z - (-4.0)) < 0.85 && Math.abs(obs.x - playerX) < 0.95) {
+      gameOver();
+      return;
+    }
+
+    // ผ่านพ้นผู้เล่นไปแล้ว -> ได้คะแนน
+    if (obs.z > 0) {
+      obstacles.splice(i, 1);
+      score++;
+      scoreEl.textContent = score;
+    }
+  }
+
+  // ตั้งค่าการแสดงผล WebGL
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0.03, 0.05, 0.12, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+
+  const proj = getPerspective(Math.PI / 4, canvas.width / canvas.height, 0.1, 50.0);
+  gl.uniformMatrix4fv(projLoc, false, proj);
+
+  // วาดพื้นถนน
+  drawCube(0, -2.0, -12, 4.0, 0.1, 16.0, 0, 0.12, 0.18, 0.35);
+
+  // วาดผู้เล่น (สีฟ้าสว่าง)
+  drawCube(playerX, -1.3, -4.0, 0.5, 0.5, 0.5, playerX * -0.2, 0.2, 0.85, 1.0);
+
+  // วาดสิ่งกีดขวางทั้งหมด (สีส้มแดง)
+  for (const obs of obstacles) {
+    drawCube(obs.x, -1.3, obs.z, 0.55, 0.55, 0.55, obs.rot, 1.0, 0.3, 0.35);
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+
+function gameOver() {
+  isPlaying = false;
+  if (score > bestScore) {
+    bestScore = score;
+    bestEl.textContent = bestScore;
+  }
+  statusText.textContent = 'GAME OVER!';
+  finalScoreEl.textContent = `คุณทำได้ ${score} คะแนน`;
+  startBtn.textContent = 'เล่นอีกครั้ง';
+  overlay.classList.remove('hidden');
+}
+
+// วาดฉากแรกค้างไว้ก่อนกดเริ่ม
+gl.viewport(0, 0, canvas.width, canvas.height);
+gl.clearColor(0.03, 0.05, 0.12, 1.0);
+gl.clear(gl.COLOR_BUFFER_BIT);
+</script>
+</body>
+</html>
